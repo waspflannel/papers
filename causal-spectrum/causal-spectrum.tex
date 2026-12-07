@@ -1,0 +1,280 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage[letterpaper,top=0.85in,bottom=0.95in,left=0.7in,right=0.7in,columnsep=0.22in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{newtxtext}
+\let\Bbbk\relax
+\usepackage{newtxmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+
+\captionsetup{font=small,labelfont=bf,skip=6pt}
+\titlespacing*{\section}{0pt}{1.15ex plus 0.3ex}{0.6ex plus 0.15ex}
+\titlespacing*{\subsection}{0pt}{1.0ex plus 0.25ex}{0.45ex plus 0.1ex}
+\setlength{\parskip}{0pt}
+\setlength{\textfloatsep}{10pt plus 3pt minus 2pt}
+\setlength{\intextsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{8pt plus 2pt minus 2pt}
+\pretolerance=2000
+\tolerance=4000
+\emergencystretch=1.5em
+
+\hypersetup{
+  pdftitle={Do Two Language Models Share Directions of Answer Sensitivity? A Gauge-Invariant Gradient Test},
+  pdfauthor={Jaden Varghese},
+  pdfkeywords={representation similarity, platonic representation hypothesis, gradients, Gram matrix, Qwen3, SmolLM2}
+}
+
+\title{\vspace{-0.6em}Do Two Language Models Share Directions of Answer Sensitivity?\\
+A Gauge-Invariant Gradient Test}
+\author{Jaden Varghese\\[0.35em]
+{\normalsize\normalfont December 6, 2026}}
+\date{}
+
+\begin{document}
+
+\twocolumn[{%
+\maketitle
+\vspace{-1.4em}
+\begin{abstract}
+\noindent
+Representation-similarity studies usually compare what two models \emph{contain}.
+We test something closer to what they \emph{use}: whether the directions in a hidden layer that change a model's answer are arranged the same way in two models.
+For each multiple-choice prompt we take the exact gradient of the correct-minus-foil logit margin with respect to the top 64 principal components of the last-token residual, normalize it, and compare the matrices of pairwise cosines across models.
+These Gram matrices are unchanged by any rotation, global scale or per-question positive gain, so no alignment map is needed.
+A first run on Qwen3-0.6B vs Qwen3-1.7B passed our preregistered bar (overall $r=0.672$, factual $r=0.771$).
+A second run with a new prompt bank that controls for wording did not reproduce this: the same pair was UNRESOLVED ($r=0.405$), and a cross-family pair (SmolLM2-1.7B vs Qwen3-1.7B) passed overall ($r=0.651$) but its wording-controlled factual comparison was $r=0.044$, meeting our kill criterion.
+A factual advantage that survives wording controls appeared at 0 of 6 depths for both pairs.
+This suggests the earlier agreement came mostly from shared wording and task structure, not shared fact-specific directions.
+\end{abstract}
+\vspace{0.9em}
+}]
+
+\section{Introduction}
+\label{sec:intro}
+
+The Platonic Representation Hypothesis~\cite{prh2024} argues that different models converge toward similar representations, and the ``Plato's Key'' post~\cite{hazyplato} explores whether that shared structure could let models exchange internal state.
+Before building anything on that idea, we wanted a test that is hard to pass by accident.
+
+State-similarity measures such as SVCCA~\cite{svcca} and CKA~\cite{cka} compare activations, which can agree for many reasons unrelated to how a model reaches its answer.
+We instead compare \emph{gradients of the answer}: for each prompt, which small changes to a hidden state would most push the model toward the correct option over a wrong one.
+If two models share these directions up to a rotation, their pairwise cosine structure must match.
+
+This paper reports two runs.
+The first passed; the second, designed to rule out an easy explanation, did not support the first.
+
+\section{Related work}
+\label{sec:related}
+
+SVCCA~\cite{svcca} and CKA~\cite{cka} compare layer activations across networks.
+Lenc and Vedaldi~\cite{lenc2015} and model stitching~\cite{stitching} test whether one network's features can be mapped into another's.
+The Platonic Representation Hypothesis~\cite{prh2024} collects evidence that representations converge with scale.
+We use Qwen3~\cite{qwen3} and SmolLM2~\cite{smollm2} checkpoints.
+
+\section{Method}
+\label{sec:method}
+
+\paragraph{The quantity.}
+For model $M$ and prompt $i$, let $h$ be the residual stream at the last prompt token after a chosen block, and let $U_M$ hold its top 64 principal components (fit on 2{,}048 training texts).
+Adding $U_M u$ to $h$ and continuing the forward pass gives the margin $f_{M,i}(u)=z_c(u)-z_d(u)$ between the correct letter $c$ and a designated foil $d$.
+Let $g_{M,i}=\nabla_u f_{M,i}(0)$.
+Stack unit-length gradients as rows of $G_M$ and form $K_M=G_M G_M^\top$.
+If $g_{B,i}=a_i s Q g_{A,i}$ for one orthogonal $Q$, a global scale $s>0$ and per-prompt gains $a_i>0$, then normalization removes the scales and $Q$ preserves dot products, so $K_A=K_B$.
+Equal Grams are a necessary consequence of a shared ``gauge''; the test needs no fitted rotation.
+
+\paragraph{Comparison.}
+Prompts are four-option questions ending in \texttt{Answer:}.
+To remove structure that comes only from which letters are correct and foil, Gram entries are compared within each of the 12 ordered (correct, foil) letter strata and centered per stratum before pooling into one Pearson correlation.
+Uncertainty uses 2{,}000 prompt-level bootstraps and 2{,}000 within-stratum permutations of model B's prompt identities.
+
+\paragraph{Decision rules (fixed before the runs).}
+PASS: $r\ge0.60$, lower 95\% bound $>0.40$, and $r$ at least 0.25 above the permutation mean.
+KILL\_SHARED\_GAUGE: upper bound $<0.30$, with each model's gradients stable across two step sizes (Gram correlation $\ge0.90$).
+Otherwise UNRESOLVED.
+Fewer than 80 eligible prompts overrides a PASS.
+
+\paragraph{Run 1.}
+Qwen3-0.6B vs Qwen3-1.7B.
+Candidate depths 0.22, 0.30 and 0.38 of the layer stack; the pair of layers with the lowest held-out error after an orthogonal-plus-scale (Procrustes) fit of the two PC spaces is frozen as primary.
+128 prompts (64 factual recall, 64 table lookup).
+Gradients by central finite differences at two step sizes, checked against autograd on 32 prompts.
+
+\paragraph{Run 2.}
+Same estimand with three changes.
+(1) Exact gradients (one backward pass), checked against finite differences on 24 prompts; both minimum cosines must reach 0.999.
+(2) A new 192-prompt bank: six factual relations (author, capital, continent, currency, language, symbol), each in two wordings, plus table questions.
+Factual pairs are also compared in wording-controlled subsets that exclude any pair sharing a subject or option entity; \emph{cross-relation} pairs must also differ in relation and template.
+(3) A sweep over six depths (0.1 to 0.8), with the primary depth again chosen by lowest held-out Procrustes error, and a cross-family pair.
+
+\section{Experimental setup}
+\label{sec:setup}
+
+All runs used a Colab Tesla T4 in float32, seed 0, PyTorch 2.14.1 and Transformers 4.57.6.
+Run 1 took 392\,s; run 2 took 651\,s (same family) and 795\,s (cross family).
+Run 2 used one script for both pairs (commit \texttt{e2df3dd}).
+SmolLM2-1.7B was chosen as the non-Qwen model because the gated Gemma-2 and Llama-3.2 repositories were not accessible with our token.
+Only prompts both models answer correctly (restricted to the four letters) are used.
+
+\section{Results}
+\label{sec:results}
+
+\paragraph{Numerical checks.}
+In run 1, a zero intervention changed no logit (max difference 0.0), and finite differences matched autograd at cosine $\ge0.9999$.
+In run 2, Qwen3-0.6B and Qwen3-1.7B passed the finite-difference check (minimum cosine $\ge0.99985$), but \textbf{SmolLM2-1.7B failed it}: minimum cosine 0.99925 at the larger step and 0.99726 at the smaller, below the 0.999 bar.
+The harness still reports a verdict for that pair; we flag it rather than discard it.
+
+\paragraph{Run 1.}
+121 of 128 prompts were eligible; the frozen layers were 6 and 6 (depth 0.22).
+Table~\ref{tab:run1} shows a PASS driven by factual prompts, with table prompts unresolved, and a factual-minus-table difference interval of [0.401, 0.914].
+
+\begin{table}[t]
+\centering
+\footnotesize
+\caption{Run 1, Qwen3-0.6B vs 1.7B, layer 6/6.}
+\label{tab:run1}
+\begin{tabular}{@{}lrcrl@{}}
+\toprule
+Population & $r$ & 95\% CI & Null & Verdict \\
+\midrule
+Overall & 0.672 & [0.591, 0.770] & $-0.001$ & PASS \\
+Factual & 0.771 & [0.653, 0.899] & $-0.002$ & PASS \\
+Table & 0.095 & [$-0.099$, 0.352] & 0.001 & UNRES. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Run 2, primary depth.}
+Both pairs selected depth 0.1 as primary.
+Eligibility was 144/192 (89 factual, 55 table) for the same-family pair and 125/192 (94 factual, 31 table) for the cross-family pair.
+Table~\ref{tab:run2} gives the primary results.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\caption{Run 2 at the primary depth (0.1). Causal = gradient Grams; state = activation Grams with the same masks. Pairs = Gram entries compared. A dash means no state value was reported.}
+\label{tab:run2}
+\begin{tabular}{@{}llrrclr@{}}
+\toprule
+Pair & Population & Pairs & Causal $r$ & 95\% CI & Verdict & State $r$ \\
+\midrule
+Qwen3-0.6B vs 1.7B & Overall & 812 & 0.405 & [0.297, 0.523] & UNRESOLVED & 0.862 \\
+ & Factual & 291 & 0.232 & [0.066, 0.414] & UNRESOLVED & 0.435 \\
+ & Factual, cross-relation & 241 & 0.017 & [$-0.162$, 0.194] & UNRESOLVED & -- \\
+ & Table & 107 & 0.145 & [$-0.108$, 0.461] & UNRESOLVED & 0.648 \\
+\midrule
+SmolLM2-1.7B vs Qwen3-1.7B & Overall & 633 & 0.651 & [0.571, 0.749] & PASS & 0.792 \\
+ & Factual & 322 & 0.287 & [0.147, 0.461] & UNRESOLVED & 0.342 \\
+ & Factual, cross-relation & 268 & 0.044 & [$-0.132$, 0.212] & KILL\_SHARED\_GAUGE & -- \\
+ & Table & 63 & 0.485 & [0.040, 0.771] & UNRESOLVED & 0.881 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+The same-family pair, which passed in run 1, is unresolved; its factual correlation fell from 0.771 to 0.232 (the prompt bank also changed, see Limitations).
+The cross-family pair passes overall, but its overall $r$ is higher than both its factual $r$ (0.287) and its table $r$ (0.485); we did not isolate why, but one possibility is that the pooled pairs include factual-versus-table pairs, where both models separate the two task types in a similar way.
+Once factual pairs must differ in relation and wording, agreement is near zero in both pairs, and for the cross-family pair the upper bound (0.212) meets the kill rule.
+Where both are reported, activation (state) Grams agree more than gradient Grams in every row of Table~\ref{tab:run2}.
+
+\paragraph{Run 2, depth sweep.}
+Table~\ref{tab:depth} shows causal $r$ across depth.
+The same-family pair peaks overall at depth 0.5 ($r=0.666$), but depths other than the primary are exploratory and selection-biased; only the primary depth has the numerical control and verdict rules.
+For both pairs the wording-controlled factual advantage (both difference intervals wholly positive) holds at 0 of 6 depths.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\caption{Run 2 causal $r$ by relative depth. X-rel = factual cross-relation.}
+\label{tab:depth}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}r rrr rrr@{}}
+\toprule
+ & \multicolumn{3}{c}{Qwen3 0.6B/1.7B} & \multicolumn{3}{c}{SmolLM2/Qwen3} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Depth & All & Fact. & X-rel & All & Fact. & X-rel \\
+\midrule
+0.10 & 0.405 & 0.232 & 0.017 & 0.651 & 0.287 & 0.044 \\
+0.22 & 0.475 & 0.238 & 0.001 & 0.667 & 0.294 & 0.081 \\
+0.35 & 0.582 & 0.296 & 0.073 & 0.664 & 0.286 & 0.133 \\
+0.50 & 0.666 & 0.319 & 0.161 & 0.681 & 0.248 & 0.128 \\
+0.65 & 0.488 & 0.353 & 0.290 & 0.504 & 0.210 & 0.176 \\
+0.80 & 0.361 & 0.197 & 0.191 & 0.278 & 0.109 & 0.119 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Discussion}
+\label{sec:discussion}
+
+Run 1's factual PASS did not survive a different prompt bank.
+The simplest explanation, which we did not test directly, is that run 1's factual prompts shared templates and entities, so prompts that looked alike to one model looked alike to the other for surface reasons.
+When pairs are forced to differ in relation, wording and entities, the gradient geometry the two models share is close to zero at the primary depth, and the wording-controlled factual advantage is absent at all six depths for both pairs.
+The test therefore gives no support for a shared, fact-level ``gauge'' between these models, which weakens the case for exchanging internal state directly between them.
+
+\section{Limitations}
+\label{sec:limits}
+
+SmolLM2-1.7B failed its gradient check (minimum cosine 0.99726 vs a 0.999 bar), so the cross-family numbers are less trustworthy than the same-family ones.
+Run 1 and run 2 differ in prompt bank, gradient method and depth grid at the same time, so we cannot say which change removed the factual agreement.
+Only small models (0.6B--1.7B), one seed, 64 PCs and last-token states.
+Table subsets are small (31--55 eligible prompts), and same-relation subsets (14 pairs) are too small to interpret.
+Each run was done once on a T4.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Gradient Gram matrices give a rotation-free way to ask whether two models use the same directions to reach an answer.
+A promising first result did not hold up once wording and entities were controlled: within factual questions, cross-relation agreement is near zero for both a same-family and a cross-family pair.
+
+\section*{Acknowledgments}
+\raggedright
+Results are from the run files \texttt{causal-spectrum-results-2026-12-01.json}, \texttt{causal-spectrum-same-family-2026-12-02.json} and \texttt{causal-spectrum-cross-family-2026-12-02.json}. Harness on branch \texttt{exp/causal-spectrum}.
+
+\begin{thebibliography}{99}
+\small
+\bibitem{prh2024}
+M.~Huh, B.~Cheung, T.~Wang, and P.~Isola.
+\newblock The platonic representation hypothesis.
+\newblock arXiv:2405.07987, 2024.
+
+\bibitem{hazyplato}
+Hazy Research.
+\newblock Plato's Key.
+\newblock Blog post, \url{https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key}, November 25, 2026.
+
+\bibitem{svcca}
+M.~Raghu, J.~Gilmer, J.~Yosinski, and J.~Sohl-Dickstein.
+\newblock SVCCA: Singular vector canonical correlation analysis for deep learning dynamics and interpretability.
+\newblock arXiv:1706.05806, 2017.
+
+\bibitem{cka}
+S.~Kornblith, M.~Norouzi, H.~Lee, and G.~Hinton.
+\newblock Similarity of neural network representations revisited.
+\newblock arXiv:1905.00414, 2019.
+
+\bibitem{lenc2015}
+K.~Lenc and A.~Vedaldi.
+\newblock Understanding image representations by measuring their equivariance and equivalence.
+\newblock arXiv:1411.5908, 2014.
+
+\bibitem{stitching}
+Y.~Bansal, P.~Nakkiran, and B.~Barak.
+\newblock Revisiting model stitching to compare neural representations.
+\newblock arXiv:2106.07682, 2021.
+
+\bibitem{qwen3}
+A.~Yang, A.~Li, B.~Yang, B.~Zhang, et~al.
+\newblock Qwen3 technical report.
+\newblock arXiv:2505.09388, 2025.
+
+\bibitem{smollm2}
+L.~Ben~Allal, A.~Lozhkov, E.~Bakouch, G.~Mart\'{\i}n~Bl\'azquez, et~al.
+\newblock SmolLM2: When smol goes big --- data-centric training of a small language model.
+\newblock arXiv:2502.02737, 2025.
+
+\end{thebibliography}
+
+\end{document}

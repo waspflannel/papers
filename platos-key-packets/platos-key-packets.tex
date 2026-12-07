@@ -1,0 +1,333 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage[letterpaper,top=0.85in,bottom=0.95in,left=0.7in,right=0.7in,columnsep=0.22in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{newtxtext}
+\let\Bbbk\relax
+\usepackage{newtxmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+
+\captionsetup{font=small,labelfont=bf,skip=6pt}
+\titlespacing*{\section}{0pt}{1.15ex plus 0.3ex}{0.6ex plus 0.15ex}
+\titlespacing*{\subsection}{0pt}{1.0ex plus 0.25ex}{0.45ex plus 0.1ex}
+\setlength{\parskip}{0pt}
+\setlength{\textfloatsep}{10pt plus 3pt minus 2pt}
+\setlength{\intextsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{8pt plus 2pt minus 2pt}
+\pretolerance=2000
+\tolerance=4000
+\emergencystretch=1.5em
+
+\hypersetup{
+  pdftitle={Plato's Key on Small Qwen3 Models: Context Packets Fail Their Own Ceiling, and Attention Scouts Lack a Testable Workload},
+  pdfauthor={Jaden Varghese},
+  pdfkeywords={representation transfer, activation patching, retrieval heads, context compression, sparse prefill, Qwen3}
+}
+
+\title{\vspace{-0.6em}Plato's Key on Small Qwen3 Models: Context Packets Fail\\
+Their Own Ceiling, and Attention Scouts Lack a Testable Workload}
+\author{Jaden Varghese\\[0.35em]
+{\normalsize\normalfont December 6, 2026}}
+\date{}
+
+\begin{document}
+
+\twocolumn[{%
+\maketitle
+\vspace{-1.4em}
+\begin{abstract}
+\noindent
+If language models share representation geometry, one model might hand another a compact summary of a long context.
+We tested two versions of this idea with preregistered gates on Qwen3-0.6B, Qwen3-1.7B and SmolLM2-360M.
+\emph{Packets}: one model sends a 64-byte, 32-number compression of how a context changed its last-token hidden state, and the other model adds it to its own state on a prompt without the context.
+Before any cross-model test, a model must be able to use \emph{its own} packet; none could.
+Qwen3-0.6B's own packet closed 4.9\% of its accuracy gap between no context and full context (95\% CI $-3.1\%$ to $13.1\%$), so all packet directions stopped at NATIVE\_LIMITED.
+\emph{Scouts}: a small model's attention picks which part of a long context a larger model reads.
+In phase~1 the larger model's own attention, used as an oracle, also failed to keep accuracy at a 25\% budget.
+Two redesigned workloads then failed a different gate: the readers could not answer from the full text (scout v2: Qwen3-1.7B at chance; scout v3 smokes: Qwen3-14B 3\% on exact match), and a probe showed they could not match a one-word synonym such as ``cop'' to ``police officer''.
+On selection alone, a 0.6B model's retrieval heads found paraphrased targets that BM25 missed.
+\end{abstract}
+\vspace{0.9em}
+}]
+
+\section{Introduction}
+\label{sec:intro}
+
+The Platonic Representation Hypothesis~\cite{prh2024} proposes that models trained on similar data converge to similar representations, and the ``Plato's Key'' post~\cite{hazyplato} explores using that shared structure to move information between models.
+Cache-to-Cache~\cite{c2c2025} fuses one model's KV cache into another's with a trained projector.
+We asked two cheaper questions that need no training beyond fitting a linear map.
+
+\medskip\noindent
+\textbf{Packets.} Can a single vector, the change a context causes in one model's last-token state, substitute for that context in another model?
+
+\smallskip\noindent
+\textbf{Scouts.} Can a small model's attention choose the part of a long context a bigger model actually needs, so the bigger model prefills less?
+
+\medskip
+Each experiment had gates that must pass before its main hypothesis can be scored.
+Neither reached its main test.
+This paper reports what the gates showed, since they say something about these model sizes.
+
+\section{Related work}
+\label{sec:related}
+
+Prompt compression methods such as LLMLingua~\cite{llmlingua} drop tokens; gist tokens~\cite{gist} train a model to compress a prompt into a few learned tokens.
+SnapKV~\cite{snapkv} uses attention from the end of the prompt to choose which KV entries to keep, which is close to our scout.
+Retrieval heads~\cite{retrievalheads} are a small set of attention heads that copy information from long contexts; our second scout selector looks for them.
+BM25~\cite{bm25} is our lexical baseline.
+
+\section{Method}
+\label{sec:method}
+
+\subsection{Packets (phase 1)}
+
+For model $m$ and prompt $i$, let $\delta_m = h^\text{full}_m - h^\text{short}_m$, where $h$ is the last-token residual after a block, ``full'' includes an evidence region and ``short'' is the same prompt with the evidence removed.
+On 256 fit prompts we take the mean and top 32 singular vectors of $\delta_m$, so each packet is 32 fp16 numbers (64 bytes).
+A scaled orthogonal (Procrustes) map between two models' packet spaces is fit at depths 0.22, 0.35 and 0.50, and one depth per pair is chosen on held-out error.
+The receiver adds the decoded packet to its own last-token state.
+
+\paragraph{Native gate.}
+Before any mapped packet is scored, each receiver is given its \emph{own} compressed packet on the short prompt.
+If that does not close a useful part of the full-versus-short gap, no mapped packet can be expected to, and the pair stops at NATIVE\_LIMITED.
+We also replay stored residuals into the original runs and require bitwise-identical logits, to show the patching code itself changes nothing.
+
+\paragraph{Workload.}
+128 evaluation prompts: 64 \emph{table} lookups (12 rows, ask one key's value) and 64 \emph{needle} lookups (a ledger of short records, 512--640 tokens for Qwen3-1.7B, ask one record's value), four options, one scored letter, balanced letters and target positions.
+Primary pair: Qwen3-0.6B and Qwen3-1.7B~\cite{qwen3}; replication: SmolLM2-360M~\cite{smollm2} and Qwen3-1.7B.
+
+\subsection{Scouts}
+
+\paragraph{Phase 1.}
+On needle prompts, the small model's last-token attention (averaged over heads and the blocks at 35\% and 50\% depth) scores each ledger record; the big model keeps the top records up to 12.5\%, 25\% or 50\% of its tokens, always keeping the instruction and question.
+Baselines: random records, most recent records, and an oracle using the big model's own attention.
+Gate at 25\%: the oracle must keep $\ge$90\% of the big model's full accuracy, full accuracy must be $\ge$60\%, and full-minus-short must be $\ge$15 points; otherwise INSUFFICIENT\_HEADROOM.
+
+\paragraph{Scout v2.}
+A new selector averages attention over the question tokens at the four layer/head pairs that best rank the target on fit items (``retrieval heads''), compared with BM25, two other attention variants and the phase-1 selector, at about 520 and 2{,}112 tokens.
+Recipients were Qwen3-1.7B and Qwen3-4B; validity needed full-text accuracy $\ge$0.85.
+
+\paragraph{Scout v3.}
+Records became short sentences (``The surgeon in the northern wing wears a crimson badge; her locker code is 4821''), and questions refer to the target only through synonyms with no shared content word, so BM25 should fail.
+Three smoke runs changed the decoys, then switched scoring from letters to exact match of the three-digit code.
+A hand-built probe (25 records, $n=24$) compared a literal question with a one-word paraphrase.
+
+\section{Experimental setup}
+\label{sec:setup}
+
+Phase 1 ran on a Colab Tesla T4 in fp16 (5.1 minutes to the last checkpoint, 0.41 compute units).
+Scout v2 was planned for a Colab T4 (its results file does not record the device), and the v3 smokes ran on Colab T4s; the v3 smoke with a Qwen3-14B reader ran on a Colab A100 in fp16.
+All v3 work used 1.57 units, 1.05 of them for the 14B run.
+
+\section{Results}
+\label{sec:results}
+
+\paragraph{Exact replay.}
+Replaying stored residuals gave bitwise-equal logits for all three models (24 checks each, maximum difference 0), so the patching code is not the problem.
+
+\paragraph{Packets: native gate.}
+Table~\ref{tab:native} shows the primary pair (depth 0.22 was selected).
+The small model reads the full prompt at 0.852 accuracy and the short prompt at 0.219; its own 64-byte packet brings it to 0.250, and an uncompressed packet does no better (0.250).
+In the other direction the big model's own packet does no better than nothing ($-0.022$, interval spanning zero).
+All four pair directions failed the gate, so no mapped (cross-model) packet was evaluated.
+For the replication, SmolLM2-360M scored 0.242 with full context, close to chance, so that direction had no gap to close.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\caption{Phase-1 native packet gate, primary pair, all 128 prompts. Gap closed $=$ (method $-$ short) / (full $-$ short).}
+\label{tab:native}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}llrr@{}}
+\toprule
+Receiver & Input & Accuracy & Gap closed \\
+\midrule
+Qwen3-0.6B & full & 0.852 & 1 \\
+ & short & 0.219 & 0 \\
+ & short + own packet & 0.250 & 0.049 [$-0.031$, 0.131] \\
+\midrule
+Qwen3-1.7B & full & 0.977 & 1 \\
+ & short & 0.250 & 0 \\
+ & short + own packet & 0.234 & $-0.022$ [$-0.140$, 0.087] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Scouts: phase 1.}
+Table~\ref{tab:scout1} shows needle accuracy for Qwen3-1.7B with records chosen by Qwen3-0.6B.
+At the preregistered 25\% budget all four selectors, including the oracle, were within 0.234--0.266, near the 0.281 no-context score and far from the 0.953 full-context score.
+The cause is coverage: at 25\% the complete target record was kept for only 11--19\% of prompts, but whenever it was kept, accuracy was 1.0.
+At 50\% the scout led (0.500 vs 0.328 random, 0.406 recency, 0.469 oracle); this ratio was descriptive, not preregistered, and the intervals overlap.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\caption{Phase-1 scout, Qwen3-1.7B needle accuracy ($n=64$). Full context 0.953; no context 0.281.}
+\label{tab:scout1}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Selector & 12.5\% & 25\% & 50\% \\
+\midrule
+Scout (0.6B attention) & 0.172 & 0.266 & 0.500 \\
+Random & 0.266 & 0.234 & 0.328 \\
+Recency & 0.219 & 0.266 & 0.406 \\
+Oracle (1.7B attention) & 0.188 & 0.266 & 0.469 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Scouts: v2.}
+The full run crashed about 13 minutes in and was not resumed, but all selector rankings and recipient baselines were complete.
+The validity gate failed: with the full text Qwen3-1.7B scored 0.250 at both lengths and Qwen3-4B 0.133 and 0.109, at or below chance, because the new ledger used reversed-pair and shared-word foils.
+Table~\ref{tab:v2} gives the selection-only results.
+Retrieval heads were far better than the phase-1 selector, but BM25 ranked the target best.
+In a 4-item-per-cell smoke, retrieval heads at 25\% saved 58--69\% of combined FLOPs with a measured 1.42--2.78$\times$ prefill speedup.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\caption{Scout v2 selection quality (selector Qwen3-0.6B, $n=128$ per length). Hit@25\% = target record in the top quarter of records.}
+\label{tab:v2}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{520 tokens} & \multicolumn{2}{c}{2{,}112 tokens} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Selector & MRR & Hit@25\% & MRR & Hit@25\% \\
+\midrule
+BM25 & 0.973 & 1.000 & 0.965 & 1.000 \\
+Retrieval heads & 0.555 & 0.992 & 0.492 & 1.000 \\
+Question-peak attn. & 0.203 & 0.891 & 0.195 & 0.984 \\
+Phase-1 last token & 0.097 & 0.242 & 0.030 & 0.227 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Scouts: v3.}
+Every smoke failed the full-text gate (Table~\ref{tab:v3}).
+The first had decoys that quoted the question, and the second collapsed onto one letter (Qwen3-4B chose A in 28 of 32 prompts); with exact-match scoring, accuracy dropped to 0.00--0.06 even for Qwen3-14B.
+The probe explains why: every model answered the literal question perfectly but scored 0.21--0.29 on a one-word synonym (Table~\ref{tab:probe}); in thinking mode, Qwen3-1.7B and 4B got 0 of 8 within 500 tokens, never finishing their reasoning.
+On selection alone, the 0.6B retrieval heads kept the paraphrased target at the 25\% budget in 0.16--1.00 of prompts across smokes and lengths, versus 0.00--0.06 for BM25.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\caption{Scout v3 smoke gates: full-text accuracy at 520 / 2{,}112 tokens ($n=32$ per length).}
+\label{tab:v3}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+Smoke & Scoring & 1.7B & 4B & 14B \\
+\midrule
+1 & letters & 0.34 / 0.31 & 0.53 / 0.53 & -- \\
+2 & letters & 0.25 / 0.28 & 0.34 / 0.34 & -- \\
+3 & exact match & 0.00 / 0.03 & 0.06 / 0.03 & 0.03 / 0.03 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\footnotesize
+\caption{Synonym probe (25 records, $n=24$): accuracy on the literal question vs a one-word paraphrase (raw / chat prompt).}
+\label{tab:probe}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Model & Literal & Paraphrase \\
+\midrule
+Qwen3-1.7B & 1.00 / 1.00 & 0.25 / 0.25 \\
+Qwen3-4B & 1.00 / 1.00 & 0.29 / 0.25 \\
+Qwen3-14B & 1.00 / 1.00 & 0.21 / 0.29 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Discussion}
+\label{sec:discussion}
+
+The packet gate failure is the most informative result.
+A model's own context-induced change at one token position, even uncompressed, does not bring its answer back.
+The likely reason, noted in our plan before the run, is that later layers still attend over short-prompt keys and values, so changing one position's residual cannot restore information that the context placed in many positions; we did not test this directly.
+A single-vector packet at one depth is therefore probably the wrong unit of transfer at this scale, whatever the cross-model map.
+
+The scout results are mostly about workloads.
+A scout can only beat simple baselines where the reader can use the full text but cheap lexical matching fails; at 1.7B--14B, a single forward pass over a list could not bridge even a one-word synonym, so that region did not exist in our tasks.
+What did hold is narrower: a 0.6B model's retrieval heads locate paraphrased targets that BM25 cannot.
+
+\section{Limitations}
+\label{sec:limits}
+
+Mapped (cross-model) packets were never evaluated because the native gate failed, so this paper says nothing direct about cross-model transfer.
+Packets were tested only as a last-token residual change at one depth.
+Scout v2 is partial (the full run crashed and was not resumed), its cost numbers come from a 4-item smoke, and its compute units were not recorded in the results file.
+Scout v3 consists only of 32-item smokes and 24-item probes; no full run happened, and its smoke outputs were not synced to Drive (raw files are on the box).
+All runs used one seed.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+On small Qwen3 models, a 64-byte packet of a context's effect on one hidden state cannot stand in for the context even within one model, and attention scouts could not be scored end to end because the readers fail at synonym lookup before selection matters.
+Both negative results came from gates designed to fail early, which kept the total cost to about two Colab compute units for the runs with recorded usage (0.41 for phase~1, 1.57 for scout v3).
+
+\section*{Acknowledgments}
+\raggedright
+Results are from \texttt{platos-key-packet-results-2026-12-02.md}, \texttt{scout-upgrade-results-2026-12-02.md}, \texttt{scout-v3-results-2026-12-02.md}, \texttt{scout-v3-14b-results-2026-12-02.md} and \texttt{scout-v3-status-2026-12-02.md}. Harness on branch \texttt{exp/platos-key-packet}.
+
+\begin{thebibliography}{99}
+\small
+\bibitem{prh2024}
+M.~Huh, B.~Cheung, T.~Wang, and P.~Isola.
+\newblock The platonic representation hypothesis.
+\newblock arXiv:2405.07987, 2024.
+
+\bibitem{hazyplato}
+Hazy Research.
+\newblock Plato's Key.
+\newblock Blog post, \url{https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key}, November 25, 2026.
+
+\bibitem{c2c2025}
+T.~Fu, Z.~Min, H.~Zhang, J.~Yan, et~al.
+\newblock Cache-to-Cache: Direct semantic communication between large language models.
+\newblock arXiv:2510.03215, 2025.
+
+\bibitem{llmlingua}
+H.~Jiang, Q.~Wu, C.-Y.~Lin, Y.~Yang, and L.~Qiu.
+\newblock LLMLingua: Compressing prompts for accelerated inference of large language models.
+\newblock arXiv:2310.05736, 2023.
+
+\bibitem{gist}
+J.~Mu, X.~L.~Li, and N.~Goodman.
+\newblock Learning to compress prompts with gist tokens.
+\newblock arXiv:2304.08467, 2023.
+
+\bibitem{snapkv}
+Y.~Li, Y.~Huang, B.~Yang, B.~Venkitesh, et~al.
+\newblock SnapKV: LLM knows what you are looking for before generation.
+\newblock arXiv:2404.14469, 2024.
+
+\bibitem{retrievalheads}
+W.~Wu, Y.~Wang, G.~Xiao, H.~Peng, and Y.~Fu.
+\newblock Retrieval head mechanistically explains long-context factuality.
+\newblock arXiv:2404.15574, 2024.
+
+\bibitem{bm25}
+S.~Robertson and H.~Zaragoza.
+\newblock The probabilistic relevance framework: BM25 and beyond.
+\newblock \emph{Foundations and Trends in Information Retrieval}, 3(4):333--389, 2009.
+
+\bibitem{qwen3}
+A.~Yang, A.~Li, B.~Yang, B.~Zhang, et~al.
+\newblock Qwen3 technical report.
+\newblock arXiv:2505.09388, 2025.
+
+\bibitem{smollm2}
+L.~Ben~Allal, A.~Lozhkov, E.~Bakouch, G.~Mart\'{\i}n~Bl\'azquez, et~al.
+\newblock SmolLM2: When smol goes big --- data-centric training of a small language model.
+\newblock arXiv:2502.02737, 2025.
+
+\end{thebibliography}
+
+\end{document}
